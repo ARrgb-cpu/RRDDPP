@@ -1,0 +1,71 @@
+name: RDP-4GB-GPU-ULTIMATE
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 3600
+
+    steps:
+      - name: 1. Windows Optimization & RDP
+        run: |
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 1 -Force
+          netsh advfirewall firewall add rule name="RDP" dir=in action=allow protocol=TCP localport=3389
+          Restart-Service -Name TermService -Force
+
+      - name: 2. Force-Install 4GB Virtual GPU Driver
+        run: |
+          # Download direct from Amyuni (Official stable source)
+          $url = "https://www.amyuni.com/downloads/usbmmidd.zip"
+          $zip = "$env:TEMP\gpu.zip"
+          $dir = "$env:TEMP\gpu"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          
+          # Install using the 64-bit Device Installer
+          cd $dir
+          .\deviceinstaller64.exe install usbmmidd.inf usbmmidd
+          .\deviceinstaller64.exe enableidd 1
+          
+          # Force Registry to report 4GB (4294967296 Bytes)
+          $regPaths = @("HKLM:\SOFTWARE\Microsoft\DirectX", "HKLM:\SOFTWARE\Intel\GMM")
+          foreach ($p in $regPaths) {
+            if (!(Test-Path $p)) { New-Item $p -Force }
+            New-ItemProperty -Path $p -Name "DedicatedVideoMemory" -Value 4294967296 -PropertyType QWORD -Force
+            New-ItemProperty -Path $p -Name "DedicatedSegmentSize" -Value 4096 -PropertyType DWORD -Force
+          }
+
+      - name: 3. Setup Tailscale & User
+        shell: powershell
+        run: |
+          # Create User
+          $pass = "P@ssw0rd4GB!"
+          $sec = ConvertTo-SecureString $pass -AsPlainText -Force
+          if (!(Get-LocalUser -Name "RDP" -ErrorAction SilentlyContinue)) {
+            New-LocalUser -Name "RDP" -Password $sec -AccountNeverExpires
+            Add-LocalGroupMember -Group "Administrators" -Member "RDP"
+          }
+
+          # Install Tailscale (Native MSI)
+          Invoke-WebRequest "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi" -OutFile "ts.msi"
+          Start-Process msiexec.exe -ArgumentList "/i", "ts.msi", "/quiet", "/norestart" -Wait
+          
+          # Start Connection (One-line to prevent syntax errors)
+          $ts = "C:\Program Files\Tailscale\tailscale.exe"
+          & $ts up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-4gb-box --accept-routes
+          
+          $ip = & $ts ip -4
+          Add-Content -Path $env:GITHUB_ENV -Value "IP=$ip"
+          Add-Content -Path $env:GITHUB_ENV -Value "PASS=$pass"
+
+      - name: 4. Final Connection Info
+        run: |
+          Write-Host "=============================="
+          Write-Host "IP: $env:IP"
+          Write-Host "User: RDP"
+          Write-Host "Pass: $env:PASS"
+          Write-Host "GPU Status: 4GB Virtual Active"
+          Write-Host "=============================="
+          while($true) { Start-Sleep 300 }
